@@ -46,7 +46,7 @@ EMOJI_SYS = "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf"   # apt-get inst
 DEFAULTS = dict(
     cut=True, pause=0.25, pad_in=0.06, pad_out=0.12,
     zoom_in=1.15, grade="cinema", studio=True,
-    sub_y=0.69, sub_size=54, title_y=0.66, title=None,
+    sub_y=0.69, sub_size=54, title_y=0.66, title=None, title_min=3.0,
     points=[], broll=[], emoji=[], music=None,
 )
 
@@ -256,13 +256,15 @@ def shadow_layer(size, draw_fn, blur=7, off=(3, 4), alpha=165):
     return sh
 
 
-def draw_text_shadowed(img, xy, text, fnt, fill, anchor="ls", blur=7, alpha=165, off=(3, 4)):
+def draw_text_shadowed(img, xy, text, fnt, fill, anchor="ls", blur=7, alpha=165, off=(3, 4), stroke=0, halo=0):
     from PIL import ImageDraw
 
     def fn(d, o, v):
-        d.text((xy[0] + o[0], xy[1] + o[1]), text, font=fnt, fill=v, anchor=anchor)
+        d.text((xy[0] + o[0], xy[1] + o[1]), text, font=fnt, fill=v, anchor=anchor, stroke_width=stroke + halo)
     img.alpha_composite(shadow_layer(img.size, fn, blur, off, alpha))
-    ImageDraw.Draw(img).text(xy, text, font=fnt, fill=fill, anchor=anchor)
+    if halo:      # мягкий тёмный ореол вокруг букв — читается и на белой одежде
+        img.alpha_composite(shadow_layer(img.size, fn, max(2, blur // 2), (0, 0), min(255, alpha)))
+    ImageDraw.Draw(img).text(xy, text, font=fnt, fill=fill, anchor=anchor, stroke_width=stroke, stroke_fill=fill)
 
 
 def parse_title(text):
@@ -288,7 +290,7 @@ def title_layout(toks, scale=1.0, cy=None):
     акцент красным рукописным с нахлёстом, хвост — справа. Возвращает список
     (tok_index, kind, x, y_baseline, size) и рамку блока."""
     cy = cy if cy is not None else H * 0.66
-    s_line, s_num, s_acc = 76 * scale, 230 * scale, 118 * scale
+    s_line, s_num, s_acc = 76 * scale, 230 * scale, 165 * scale
     has_num = bool(toks) and re.fullmatch(r"\d+[%+]?", toks[0]["w"])
     body = toks[1:] if has_num else toks
     first_acc = next((i for i, t in enumerate(body) if t["a"]), None)
@@ -315,7 +317,7 @@ def title_layout(toks, scale=1.0, cy=None):
         k = len(pre) // 2
         lines = [("pre", pre[:k], j(pre[:k], fl)), ("post", pre[k:], j(pre[k:], fl))]
     block_w = num_w + max(l[2] for l in lines)
-    lh = {"pre": s_line * 1.0, "acc": s_acc * 0.62, "post": s_line * 1.0}
+    lh = {"pre": s_line * 1.0, "acc": s_acc * 0.55, "post": s_line * 1.0}
     total_h = sum(lh[k] for k, _, _ in lines)
     if has_num:
         total_h = max(total_h, s_num * 0.78)
@@ -340,12 +342,27 @@ def title_layout(toks, scale=1.0, cy=None):
     return out, box
 
 
+def _ink_box(lay, toks):
+    """реальные границы букв (рукописный шрифт выходит за свою ширину)"""
+    xs0, xs1 = [], []
+    for ti, kind, x, y, size in lay:
+        f = font({"num": F_NUM, "acc": F_SCRIPT}.get(kind, F_TITLE), size)
+        b = f.getbbox(toks[ti]["w"], anchor="ls", stroke_width=max(1, int(size / 70)) if kind == "acc" else 0)
+        xs0.append(x + b[0]); xs1.append(x + b[2])
+    return min(xs0), max(xs1)
+
+
 def fit_title(toks, cy):
     sc = 1.0
     while sc > 0.5:
         lay, box = title_layout(toks, sc, cy)
-        if box[0] >= SAFE_L and box[2] <= SAFE_R:
+        a, b = _ink_box(lay, toks)
+        if a >= SAFE_L + 10 and b <= SAFE_R - 10:
             return lay, box
+        if b - a <= SAFE_R - SAFE_L - 20:      # влезает по ширине — просто сдвинуть
+            dx = (SAFE_L + 10 - a) if a < SAFE_L + 10 else (SAFE_R - 10 - b)
+            lay = [(ti, k, x + dx, y, sz) for ti, k, x, y, sz in lay]
+            return lay, (box[0] + dx, box[1], box[2] + dx, box[3])
         sc -= 0.05
     return title_layout(toks, sc, cy)
 
@@ -360,7 +377,8 @@ def draw_title(img, toks, k, cy):
         if kind == "num":
             draw_text_shadowed(img, (x, y), w, font(F_NUM, size), CREAM, blur=9, alpha=150)
         elif kind == "acc":
-            draw_text_shadowed(img, (x, y), w, font(F_SCRIPT, size), RED, blur=6, alpha=120)
+            draw_text_shadowed(img, (x, y), w, font(F_SCRIPT, size), RED, blur=6, alpha=150,
+                               stroke=max(1, int(size / 70)))
         else:
             draw_text_shadowed(img, (x, y), w, font(F_TITLE, size), CREAM, blur=7, alpha=160)
     return box
@@ -405,7 +423,7 @@ def draw_sub(img, word, E):
     w = word
     while f.getlength(w) > SAFE_R - SAFE_L and E["sub_size"] > 30:
         f = font(F_SUB, f.size - 4)
-    draw_text_shadowed(img, (W / 2, cy), w, f, WHITE, anchor="mm", blur=6, alpha=190, off=(2, 3))
+    draw_text_shadowed(img, (W / 2, cy), w, f, WHITE, anchor="mm", blur=6, alpha=200, off=(2, 3), halo=2)
 
 
 def draw_point(img, n, side):
@@ -469,6 +487,11 @@ def timeline(P, E, probe, words, faces):
         tt, last = match_title(toks, words)
         first_sub = last + 1
         t_end = words[last]["e"] + 0.35 if last >= 0 else tt[-1] + 1.0
+        t_end = max(t_end, tt[-1] + 0.6, tt[0] + E.get("title_min", 3.0))
+        # слова, сказанные пока висит заголовок, субтитрами не дублируются
+        first_sub = max(first_sub, 0)
+        while first_sub < len(words) and words[first_sub]["s"] < t_end - 0.15:
+            first_sub += 1
         if first_sub < len(words):
             t_end = max(t_end, words[first_sub]["s"])
         for i, t in enumerate(tt):
