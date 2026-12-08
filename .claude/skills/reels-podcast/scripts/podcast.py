@@ -47,8 +47,11 @@ DEFAULTS = dict(
     cut=True, pause=0.25, pad_in=0.06, pad_out=0.12,
     zoom_in=1.15, grade="cinema", studio=True,
     sub_y=0.69, sub_size=54, title_y=0.66, title=None, title_min=3.0,
-    points=[], broll=[], emoji=[], music=None,
+    points=[], broll=[], emoji=[], music=None, sms=None,
 )
+# sms: {"text": "…", "from": "Хабарлама", "when": "қазір", "s": 0.0, "dur": 3.0,
+#       "color": [110, 16, 34], "y": 0.15}  — уведомление «как пришло сообщение» вместо заголовка
+SMS_COLOR = (110, 16, 34)        # бордовый
 
 GRADES = {
     # тёмная кинематографика как в референсе: мягкая S-кривая, бирюзовые тени, тёплые света
@@ -432,6 +435,65 @@ def draw_point(img, n, side):
     draw_text_shadowed(img, (x, H * 0.335), str(n), f, CREAM, anchor="ms", blur=10, alpha=150)
 
 
+def _ease_out(x):
+    x = max(0.0, min(1.0, x))
+    return 1 - (1 - x) ** 3
+
+
+def draw_sms(img, sms, p):
+    """уведомление-сообщение. p: 0..1 въезд, 1 — стоит, 1..2 — уезжает вверх"""
+    from PIL import Image, ImageDraw
+    col = tuple(sms.get("color") or SMS_COLOR)
+    bw, pad, r = SAFE_R - SAFE_L, 34, 44
+    fb = font(F_SUB, int(sms.get("size", 58)))
+    fh = font(F_SUB, 32)
+    # перенос текста по ширине
+    lines, cur = [], ""
+    for w in sms["text"].split():
+        t = (cur + " " + w).strip()
+        if fb.getlength(t) > bw - 2 * pad and cur:
+            lines.append(cur); cur = w
+        else:
+            cur = t
+    lines.append(cur)
+    lh = int(fb.size * 1.18)
+    bh = pad + 64 + 18 + lh * len(lines) + pad - 6
+    card = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+    d = ImageDraw.Draw(card)
+    d.rounded_rectangle((0, 0, bw - 1, bh - 1), r, fill=col + (238,))
+    d.rounded_rectangle((1, 1, bw - 2, bh - 2), r, outline=(255, 255, 255, 46), width=2)
+    # иконка «сообщения»: белый скруглённый квадрат с бордовым облачком
+    ix, iy, isz = pad, pad, 64
+    d.rounded_rectangle((ix, iy, ix + isz, iy + isz), 16, fill=(255, 255, 255, 255))
+    d.ellipse((ix + 12, iy + 15, ix + isz - 12, iy + isz - 19), fill=col + (255,))
+    d.polygon([(ix + 18, iy + isz - 26), (ix + 13, iy + isz - 11), (ix + 30, iy + isz - 22)], fill=col + (255,))
+    d.text((ix + isz + 20, iy + isz / 2), sms.get("from", "Хабарлама").upper(), font=fh,
+           fill=(255, 255, 255, 215), anchor="lm")
+    d.text((bw - pad, iy + isz / 2), sms.get("when", "қазір"), font=fh, fill=(255, 255, 255, 170), anchor="rm")
+    y = iy + isz + 18 + fb.size
+    for ln in lines:
+        d.text((pad, y), ln, font=fb, fill=(255, 255, 255, 255), anchor="ls"); y += lh
+    # движение
+    y0 = int(H * float(sms.get("y", 0.15)))
+    if p < 1:
+        k = _ease_out(p); dy = -(y0 + bh + 40) * (1 - k); a = min(1.0, p * 2.5)
+    elif p > 1:
+        k = _ease_out(p - 1); dy = -(y0 + bh + 40) * k; a = 1 - k
+    else:
+        dy, a = 0, 1.0
+    if a < 1:
+        card.putalpha(card.getchannel("A").point(lambda v: int(v * a)))
+    sh = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    m = Image.new("L", (bw + 80, bh + 80), 0)
+    ImageDraw.Draw(m).rounded_rectangle((40, 48, 40 + bw, 48 + bh), r, fill=int(120 * a))
+    from PIL import ImageFilter
+    m = m.filter(ImageFilter.GaussianBlur(18))
+    blk = Image.new("RGBA", m.size, (0, 0, 0, 255)); blk.putalpha(m)
+    sh.alpha_composite(blk, (max(0, SAFE_L - 40), max(0, y0 + int(dy) - 40)))
+    img.alpha_composite(sh)
+    img.alpha_composite(card, (SAFE_L, y0 + int(dy)))
+
+
 # ================================================================ состояние кадра во времени
 def load_all(P):
     probe = jload(os.path.join(P["work"], "probe.json"), "probe.json (montazh-pro probe)")
@@ -496,6 +558,22 @@ def timeline(P, E, probe, words, faces):
             t_end = max(t_end, words[first_sub]["s"])
         for i, t in enumerate(tt):
             ev.append((tm.out(t), tm.out(t_end), "title", i + 1))
+    sms = E.get("sms")
+    if sms and sms.get("text"):
+        a0 = tm.out(float(sms.get("s", 0.0)))
+        a1 = min(tm.total, a0 + float(sms.get("dur", 3.0)))
+        fin, fout = 0.4, 0.3
+        st_ = 1.0 / FPS
+        t = a0
+        while t < a0 + fin - 1e-6:          # въезд кадр за кадром
+            ev.append((t, t + st_, "sms", round((t - a0 + st_) / fin, 3))); t += st_
+        ev.append((a0 + fin, a1 - fout, "sms", 1.0))
+        t = a1 - fout
+        while t < a1 - 1e-6:                # уезжает вверх
+            ev.append((t, t + st_, "sms", round(1 + (t - (a1 - fout) + st_) / fout, 3))); t += st_
+        if sms.get("hide_subs", True):      # слова, которые в сообщении, субтитрами не дублировать
+            while first_sub < len(words) and tm.out(words[first_sub]["s"]) < a1 - 0.15:
+                first_sub += 1
     emo = {int(x["i"]): x["e"] for x in E.get("emoji", [])}
     for i in range(first_sub, len(words)):
         w = words[i]
@@ -513,7 +591,7 @@ def timeline(P, E, probe, words, faces):
 
 
 def state_at(ev, t):
-    st = dict(title=0, sub=None, point=None, broll=None)
+    st = dict(title=0, sub=None, point=None, broll=None, sms=None)
     for s, e, k, v in ev:
         if s <= t < e:
             if k == "title":
@@ -538,6 +616,8 @@ def render_overlay(E, st, toks, side):
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     if st["point"] and not st["broll"] and not st["title"]:
         draw_point(img, st["point"], side)
+    if st.get("sms") is not None and E.get("sms"):
+        draw_sms(img, E["sms"], st["sms"])
     if st["title"] and toks:
         draw_title(img, toks, st["title"], H * E["title_y"])
     elif st["sub"]:
@@ -550,7 +630,7 @@ def render_overlay(E, st, toks, side):
 
 
 def state_key(st):
-    return (st["title"], st["sub"], st["point"] if not st["broll"] else None, bool(st["broll"]))
+    return (st["title"], st["sub"], st["point"] if not st["broll"] else None, bool(st["broll"]), st.get("sms"))
 
 
 # ================================================================ plan
@@ -659,6 +739,9 @@ def cmd_sketches(a):
     tev = [e for e in ev if e[2] == "title"]
     if tev:
         picks += [(tev[0][0] + 0.05, "заголовок: начало"), (tev[0][1] - 0.05, "заголовок целиком")]
+    sev = [e for e in ev if e[2] == "sms"]
+    if sev:
+        picks += [(sev[2][0] + 0.01, "сообщение въезжает"), (sev[len(sev) // 2][0] + 0.3, "сообщение")]
     for e in ev:
         if e[2] == "point":
             picks.append((e[0] + 0.4, "номер %s" % e[3])); break
