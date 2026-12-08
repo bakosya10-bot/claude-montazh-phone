@@ -444,7 +444,8 @@ def draw_sms(img, sms, p):
     """уведомление-сообщение. p: 0..1 въезд, 1 — стоит, 1..2 — уезжает вверх"""
     from PIL import Image, ImageDraw
     col = tuple(sms.get("color") or SMS_COLOR)
-    bw, pad, r = SAFE_R - SAFE_L, 34, 44
+    bw, pad, r = SAFE_R - SAFE_L - 60, 34, 44
+    x0 = SAFE_L + 30
     fb = font(F_SUB, int(sms.get("size", 58)))
     fh = font(F_SUB, 32)
     # перенос текста по ширине
@@ -485,13 +486,20 @@ def draw_sms(img, sms, p):
         card.putalpha(card.getchannel("A").point(lambda v: int(v * a)))
     sh = Image.new("RGBA", img.size, (0, 0, 0, 0))
     m = Image.new("L", (bw + 80, bh + 80), 0)
-    ImageDraw.Draw(m).rounded_rectangle((40, 48, 40 + bw, 48 + bh), r, fill=int(120 * a))
+    ImageDraw.Draw(m).rounded_rectangle((40, 46, 40 + bw, 46 + bh), r, fill=int(110 * a))
     from PIL import ImageFilter
-    m = m.filter(ImageFilter.GaussianBlur(18))
+    m = m.filter(ImageFilter.GaussianBlur(12))
     blk = Image.new("RGBA", m.size, (0, 0, 0, 255)); blk.putalpha(m)
-    sh.alpha_composite(blk, (max(0, SAFE_L - 40), max(0, y0 + int(dy) - 40)))
+    yy = y0 + int(dy) - 40
+    if yy > -m.height:
+        blk = blk.crop((0, max(0, -yy), blk.width, blk.height))
+        sh.alpha_composite(blk, (x0 - 40, max(0, yy)))
     img.alpha_composite(sh)
-    img.alpha_composite(card, (SAFE_L, y0 + int(dy)))
+    yc = y0 + int(dy)
+    if yc < 0:
+        card = card.crop((0, min(card.height, -yc), card.width, card.height)); yc = 0
+    if card.height:
+        img.alpha_composite(card, (x0, yc))
 
 
 # ================================================================ состояние кадра во времени
