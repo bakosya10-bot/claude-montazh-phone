@@ -51,70 +51,131 @@ def wrap(text, f, maxw):
     return lines
 
 
+def asterisk(d, cx, cy, r, col, w=None):
+    w = w or max(6, int(r * 0.34))
+    for k in range(3):
+        a = math.pi / 2 + k * math.pi / 3
+        dx, dy = math.cos(a) * r, math.sin(a) * r
+        d.line((cx - dx, cy - dy, cx + dx, cy + dy), fill=col, width=w)
+        for ex, ey in ((cx - dx, cy - dy), (cx + dx, cy + dy)):
+            d.ellipse((ex - w / 2, ey - w / 2, ex + w / 2, ey + w / 2), fill=col)
+
+
+def dashed_rrect(d, box, r, col, w=4, dash=18, gap=12):
+    x0, y0, x1, y1 = box
+    pts = []
+    # периметр скруглённого прямоугольника точками
+    def arc(cx, cy, a0, a1):
+        for i in range(24):
+            a = math.radians(a0 + (a1 - a0) * i / 23)
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+    arc(x1 - r, y0 + r, -90, 0); arc(x1 - r, y1 - r, 0, 90); arc(x0 + r, y1 - r, 90, 180); arc(x0 + r, y0 + r, 180, 270)
+    pts.append(pts[0])
+    dense = []
+    for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+        n = max(1, int(math.hypot(bx - ax, by - ay) / 2))
+        dense += [(ax + (bx - ax) * i / n, ay + (by - ay) * i / n) for i in range(n)]
+    run, on, seg = 0.0, True, [dense[0]]
+    for a, b in zip(dense, dense[1:]):
+        run += math.hypot(b[0] - a[0], b[1] - a[1])
+        if on:
+            seg.append(b)
+        if run >= (dash if on else gap):
+            if on and len(seg) > 1:
+                d.line(seg, fill=col, width=w)
+            on, run, seg = not on, 0.0, [b]
+
+
+def title_line(d, y, text, size, pink):
+    """строка заголовка: обычные слова Oswald чёрным, *слово* — розовым рукописным Courgette"""
+    parts = []
+    for i, chunk in enumerate(text.split("*")):
+        if not chunk.strip():
+            continue
+        script = i % 2 == 1
+        parts.append((chunk.strip() if script else chunk.strip().upper(), script))
+    fn = F("Oswald-Bold", size); fs = F("Courgette", int(size * 1.05))
+    sp = fn.getlength(" ")
+    widths = [(fs if sc else fn).getlength(t) for t, sc in parts]
+    x = W / 2 - (sum(widths) + sp * (len(parts) - 1)) / 2
+    base = y + size * 0.86
+    for (t, sc), w in zip(parts, widths):
+        if sc:
+            d.text((x, base + size * 0.04), t, font=fs, anchor="ls", fill=pink)
+        else:
+            d.text((x, base), t, font=fn, anchor="ls", fill=(17, 17, 20))
+        x += w + sp
+
+
+def line_width(text, size):
+    fn = F("Oswald-Bold", size); fs = F("Courgette", int(size * 1.05))
+    parts = [(c.strip(), i % 2 == 1) for i, c in enumerate(text.split("*")) if c.strip()]
+    return sum((fs if sc else fn).getlength(t if sc else t.upper()) for t, sc in parts) + fn.getlength(" ") * (len(parts) - 1)
+
+
 def layers(out, title, price, tag, left, accent):
     os.makedirs(out, exist_ok=True)
-    acc = hexrgb(accent)
-    light = tuple(int(c + (255 - c) * 0.55) for c in acc)
-    # фон: светлый центр, насыщенные края (как в референсе)
-    bg = Image.new("RGB", (W, H), acc)
-    glow = Image.new("L", (W, H), 0)
-    ImageDraw.Draw(glow).ellipse((-200, 150, W + 200, 1500), fill=255)
-    glow = glow.filter(ImageFilter.GaussianBlur(260))
-    bg = Image.composite(Image.new("RGB", (W, H), light), bg, glow)
+    pink = hexrgb(accent)
+    # фон как на сайте: светло-серый + белая сетка
+    bg = Image.new("RGB", (W, H), (236, 236, 239))
     d = ImageDraw.Draw(bg)
-    # заголовок
-    if "|" in title:  # строки заданы вручную: подбираем кегль под самую длинную
-        lines = [x.strip().upper() for x in title.split("|")]
-        size = 120
-        while size > 50 and max(F("Oswald-Bold", size).getlength(x) for x in lines) > 960:
-            size -= 2
-        f = F("Oswald-Bold", size)
-    else:
-        size = 88
-        while True:
-            f = F("Oswald-Bold", size)
-            lines = wrap(title.upper(), f, 930)
-            if len(lines) <= 3 or size <= 70:
-                break
-            size -= 4
-    lh = int(size * 1.08)
-    y = 250 if len(lines) <= 2 else 228
+    step = 150
+    for x in range(-2, W, step):
+        d.rectangle((x, 0, x + 4, H), fill=(255, 255, 255))
+    for y in range(-2, H, step):
+        d.rectangle((0, y, W, y + 4), fill=(255, 255, 255))
+    # заголовок (строки через |)
+    lines = [x.strip() for x in title.split("|")]
+    size = 112
+    while size > 50 and max(line_width(x, size) for x in lines) > 900:
+        size -= 2
+    lh = int(size * 1.12)
+    y0 = 262
+    th = lh * len(lines)
+    dashed_rrect(d, (54, y0 - 30, W - 54, y0 + th + 18), 46, pink, w=4)
+    y = y0
     for ln in lines:
-        d.text((W / 2, y), ln, font=f, anchor="ma", fill=(17, 17, 17))
+        title_line(d, y, ln, size, pink)
         y += lh
-    ty = y + (22 if len(lines) <= 2 else 6)
-    # цена: белый стикер с наклоном + тёмный ярлык
-    fp = F("Oswald-Bold", 80)
-    pw = int(fp.getlength(price) + 56); ph = 112
-    st = Image.new("RGBA", (pw + 40, ph + 40), (0, 0, 0, 0))
-    sd = ImageDraw.Draw(st)
-    sd.rectangle((20, 20, 20 + pw, 20 + ph), fill=(255, 255, 255, 255))
-    sd.text((20 + pw / 2, 20 + ph / 2 + 2), price, font=fp, anchor="mm", fill=(17, 17, 17))
-    st = st.rotate(2.0, resample=Image.BICUBIC, expand=True)
-    sh = st.split()[3].filter(ImageFilter.GaussianBlur(10))
-    px = int(W / 2 - st.width / 2 - 40)
-    bg.paste((0, 0, 0), (px + 8, ty + 10), sh.point(lambda v: v * 0.25))
-    bg.paste(st, (px, ty), st)
+    # звёздочки как на сайте
+    asterisk(d, 40, 40, 70, pink)
+    asterisk(d, W - 70, y0 - 40, 36, pink)
+    asterisk(d, W - 40, H - 120, 60, pink)
+    ty = y + 40
+    # цена: розовая кнопка-пилюля как «Курсқа жазылу — 4 990 ₸»
+    fp = F("Montserrat-Black", 64)
+    pw = int(fp.getlength(price) + 90); ph = 110
+    px = int(W / 2 - pw / 2)
+    sh = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(sh).rounded_rectangle((px, ty + 12, px + pw, ty + ph + 12), radius=ph // 2, fill=120)
+    bg.paste(pink, (0, 0), sh.filter(ImageFilter.GaussianBlur(18)))
+    btn = Image.new("RGB", (pw, ph), pink)
+    gd = ImageDraw.Draw(btn)
+    p2 = tuple(min(255, int(c + (255 - c) * 0.35)) for c in pink)
+    for i in range(pw):
+        k = i / pw
+        gd.line((i, 0, i, ph), fill=tuple(int(a + (b - a) * k) for a, b in zip(pink, p2)))
+    gd.text((pw / 2, ph / 2 + 2), price, font=fp, anchor="mm", fill=(255, 255, 255))
+    bg.paste(btn, (px, ty), rmask(pw, ph, ph // 2))
     if tag:
-        tg = pill(tag, 30, bg=(24, 24, 26), fg=acc).rotate(2.0, resample=Image.BICUBIC, expand=True)
-        bg.paste(tg, (px + st.width - 50, ty + st.height - 62), tg)
+        tg = pill(tag, 28, bg=(17, 17, 20), fg=(255, 255, 255)).rotate(4, resample=Image.BICUBIC, expand=True)
+        bg.paste(tg, (px + pw - 34, ty - tg.height + 30), tg)
     # тени карточек
     shadow = Image.new("L", (W, H), 0)
     sdw = ImageDraw.Draw(shadow)
-    sdw.rounded_rectangle((R["x"], R["y"] + 14, R["x"] + R["w"], R["y"] + R["h"] + 14), radius=R["r"], fill=110)
+    sdw.rounded_rectangle((R["x"], R["y"] + 14, R["x"] + R["w"], R["y"] + R["h"] + 14), radius=R["r"], fill=90)
     lm = Image.new("L", (L["w"], L["h"]), 0)
-    ImageDraw.Draw(lm).rounded_rectangle((0, 0, L["w"] - 1, L["h"] - 1), radius=L["r"], fill=90)
+    ImageDraw.Draw(lm).rounded_rectangle((0, 0, L["w"] - 1, L["h"] - 1), radius=L["r"], fill=70)
     lm = lm.rotate(-L["a"], resample=Image.BICUBIC, expand=True)
     lx, ly = lpos(lm.size)
     shadow.paste(lm, (lx + 6, ly + 14), lm)
     shadow = shadow.filter(ImageFilter.GaussianBlur(22))
-    bg.paste((40, 10, 25), (0, 0), shadow)
+    bg.paste((60, 40, 60), (0, 0), shadow)
     bg.save(os.path.join(out, "bg.png"))
     rmask(R["w"], R["h"], R["r"]).save(os.path.join(out, "maskR.png"))
     rmask(L["w"], L["h"], L["r"]).save(os.path.join(out, "maskL.png"))
-    lab = pill(left, 30)
-    lab.save(os.path.join(out, "labelL.png"))
-    json.dump(dict(title_bottom=ty + st.height), open(os.path.join(out, "meta.json"), "w"))
+    pill(left, 30).save(os.path.join(out, "labelL.png"))
+    json.dump(dict(title_bottom=ty + ph), open(os.path.join(out, "meta.json"), "w"))
 
 
 def lpos(size):
