@@ -11,8 +11,8 @@ W, H = 1080, 1920
 HERE = os.path.dirname(os.path.abspath(__file__))
 FONTS = os.path.join(HERE, "..", "fonts")
 # геометрия карточек
-R = dict(x=420, y=735, w=540, h=960, r=34)          # «после»
-L = dict(x=24, y=850, w=405, h=720, r=30, a=-4.0)   # «до», наклон в градусах
+R = dict(x=396, y=626, w=584, h=1038, r=36)          # «после»
+L = dict(x=20, y=760, w=420, h=747, r=30, a=-4.0)   # «до», наклон в градусах
 
 
 def F(name, size):
@@ -63,19 +63,26 @@ def layers(out, title, price, tag, left, accent):
     bg = Image.composite(Image.new("RGB", (W, H), light), bg, glow)
     d = ImageDraw.Draw(bg)
     # заголовок
-    size = 88
-    while True:
+    if "|" in title:  # строки заданы вручную: подбираем кегль под самую длинную
+        lines = [x.strip().upper() for x in title.split("|")]
+        size = 120
+        while size > 50 and max(F("Oswald-Bold", size).getlength(x) for x in lines) > 960:
+            size -= 2
         f = F("Oswald-Bold", size)
-        lines = wrap(title.upper(), f, 930)
-        if len(lines) <= 3 or size <= 70:
-            break
-        size -= 4
+    else:
+        size = 88
+        while True:
+            f = F("Oswald-Bold", size)
+            lines = wrap(title.upper(), f, 930)
+            if len(lines) <= 3 or size <= 70:
+                break
+            size -= 4
     lh = int(size * 1.08)
-    y = 228
+    y = 250 if len(lines) <= 2 else 228
     for ln in lines:
         d.text((W / 2, y), ln, font=f, anchor="ma", fill=(17, 17, 17))
         y += lh
-    ty = y + 6
+    ty = y + (22 if len(lines) <= 2 else 6)
     # цена: белый стикер с наклоном + тёмный ярлык
     fp = F("Oswald-Bold", 80)
     pw = int(fp.getlength(price) + 56); ph = 112
