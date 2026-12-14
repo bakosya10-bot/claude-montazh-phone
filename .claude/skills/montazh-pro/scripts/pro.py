@@ -1180,6 +1180,10 @@ class Painter:
         else:
             self.alpha_prev = None
         img *= self.grad
+        if self.e.get("glow"):
+            self.draw_glow(img)
+        if self.e.get("tag"):
+            self.draw_tag(img, self.e["tag"])
         for el in self.e.get("elements", []):
             if el["kind"] == "plate" and el.get("_y") is not None and el["s"] - 0.05 <= t <= el["e"] + 0.3:
                 self.draw_plate(img, el, t)
@@ -1191,6 +1195,30 @@ class Painter:
             x1 = int(SAFE_L + (SAFE_R - SAFE_L) * k)
             img[y:y + 5, SAFE_L:x1] = self.acc
         return np.clip(img, 0, 255).astype(np.uint8)
+
+    def draw_glow(self, img):
+        """мягкое свечение цветом акцента по нижнему краю и бокам (как в референсе)"""
+        np = self.np
+        if getattr(self, "_glow", None) is None:
+            yy = np.arange(H, dtype=np.float32)[:, None]
+            xx = np.arange(W, dtype=np.float32)[None, :]
+            bot = np.clip((yy - (H - 230)) / 230.0, 0, 1) ** 1.6
+            side = np.clip(1 - np.minimum(xx, W - 1 - xx) / 26.0, 0, 1) * np.clip((yy - H * 0.55) / (H * 0.45), 0, 1)
+            self._glow = (np.clip(bot * 0.85 + side * 0.7, 0, 0.9))[:, :, None]
+        g = self._glow
+        img[:] = img * (1 - g) + np.array(self.acc, np.float32) * g
+
+    def draw_tag(self, img, text):
+        """тёмная скруглённая плашка-метка сверху по центру"""
+        from PIL import ImageDraw
+        f = font("Montserrat-Bold", 38)
+        tw_ = f.getlength(text)
+        w, h = int(tw_ + 56), 72
+        lay = self.text_layer(w, h)
+        d = ImageDraw.Draw(lay)
+        d.rounded_rectangle((0, 0, w - 1, h - 1), radius=16, fill=(24, 24, 26, 235))
+        d.text((w / 2, h / 2 + 1), text, font=f, fill=(255, 255, 255, 255), anchor="mm")
+        self.blend(img, lay, (W - w) / 2, 236)
 
     def text_layer(self, w, h):
         from PIL import Image
