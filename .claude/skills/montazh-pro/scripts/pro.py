@@ -711,15 +711,15 @@ def chunk_layout(chunk, st, sub_y, size=None):
     sz = base
     for ln in lines:
         txt = " ".join(it["w"] for it in ln)
-        while tw(txt, st["font"], sz) > maxw and sz > 34:
+        while tw(txt, st["font"], sz) > maxw and sz > min(34, base):
             sz -= 2
     lh = int(sz * 1.22)
-    asz = st["asize"]
+    asz = int(st["asize"] * base / st["size"]) if size else st["asize"]
     if acc:
         while tw(acc["w"].upper() if st["acc_mode"] != "color" else acc["w"], st["afont"], asz) > maxw - 60 and asz > 40:
             asz -= 2
-    gap = 22
-    acc_h = int(asz * 1.15) + (36 if st["acc_mode"] in ("plate", "glass", "sticker") else 0) if acc else 0
+    gap = int(22 * base / st["size"])
+    acc_h = int(asz * 1.15) + (int(36 * asz / st["asize"]) if st["acc_mode"] in ("plate", "glass", "sticker") else 0) if acc else 0
     block_h = lh * len(lines) + (gap + acc_h if acc else 0)
     top = int(sub_y - block_h / 2)
     out_lines, y = [], top
@@ -760,9 +760,27 @@ class Camera:
                 return sh
         return self.e["shots"][-1]
 
+    def punches(self):
+        if getattr(self, "_punch", None) is None:
+            self._punch = []
+            if self.e.get("anim"):
+                for c in self.e["chunks"]:
+                    acc = next((it for it in c["items"] if it["a"]), None)
+                    if acc and c["end"] - acc["s"] >= 0.6:
+                        self._punch.append((acc["s"], c["end"]))
+        return self._punch
+
     def zoom_at(self, t):
         sh = self.shot_at(t)
         z = sh["z"]
+        zmax = 1.18 if self.g["hr"] > 1 else 1.12
+        for s0, e0 in self.punches():
+            # резкий «панч» 0.18 с на акценте, держим до конца фразы, мягкий выход 0.35 с
+            if s0 <= t <= e0 + 0.35:
+                k = ease_out((t - s0) / 0.18)
+                if t > e0:
+                    k *= 1 - ease((t - e0) / 0.35)
+                z = min(zmax, z + 0.05 * k)
         for p in sh.get("push", []):
             # плавный наезд 0.9 с, держим, плавный возврат 0.9 с
             if p["s"] <= t <= p["e"] + 0.9:
@@ -1109,7 +1127,7 @@ def cmd_plan(a):
         print("%2d  %6.2f–%6.2f  %s" % (i + 1, c["start"], c["end"], txt))
     print("планов: %d; наездов: %d; элементов: %s" % (
         len(edit["shots"]), sum(len(s.get("push", [])) for s in edit["shots"]),
-        ", ".join("%s «%s» %.1f с" % ("за головой" if e["kind"] == "behind" else "плашка", e["text"], e["s"])
+        ", ".join("%s «%s» %.1f с" % ({"behind": "за головой", "ui": "вставка-монтаж"}.get(e["kind"], "плашка"), e.get("text", "%.1f–%.1f" % (e["s"], e["e"])), e["s"])
                   for e in edit.get("elements", [])) or "нет"))
     # где можно поставить плашки с ключевыми мыслями
     plates = [e for e in edit.get("elements", []) if e["kind"] == "plate"]
@@ -1157,6 +1175,7 @@ class Painter:
     def frame(self, base, t, raw_person=False):
         import cv2
         np = self.np
+        self.t_now = t
         M, z, _ = self.cam.matrix(t)
         out = cv2.warpAffine(base, np.array(M, np.float32), (W, H), flags=cv2.INTER_LINEAR,
                              borderMode=cv2.BORDER_REFLECT)
@@ -1182,6 +1201,16 @@ class Painter:
         img *= self.grad
         if self.e.get("glow"):
             self.draw_glow(img)
+        self.ui_a = 0.0
+        ui = self.ui_at(t)
+        if ui is not None:
+            el, ins = ui
+            a = min(ease((t - el["s"] + 0.25) / 0.25), ease((el["e"] + 0.25 - t) / 0.25))
+            if a > 0:
+                tu = min(max(t, el["s"]), el["e"])
+                uimg = ins.render(clean, tu)
+                img = img * (1 - a) + uimg * a
+                self.ui_a = a
         if self.e.get("tag"):
             self.draw_tag(img, self.e["tag"])
         for el in self.e.get("elements", []):
@@ -1195,6 +1224,23 @@ class Painter:
             x1 = int(SAFE_L + (SAFE_R - SAFE_L) * k)
             img[y:y + 5, SAFE_L:x1] = self.acc
         return np.clip(img, 0, 255).astype(np.uint8)
+
+    def ui_at(self, t):
+        if getattr(self, "_ui", None) is None:
+            self._ui = []
+            for el in self.e.get("elements", []):
+                if el["kind"] == "ui":
+                    from PIL import Image
+                    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                    from ui_insert import UIInsert
+                    dur = self.p["duration"]
+                    thumbs = [Image.fromarray(grab_frame(self.p, dur * (i + 0.5) / 10, self.g["bw"], self.g["bh"]))
+                              .resize((120, 200)) for i in range(10)]
+                    self._ui.append((el, UIInsert(self, el, font, self.acc, thumbs)))
+        for el, ins in self._ui:
+            if el["s"] - 0.25 <= t <= el["e"] + 0.25:
+                return el, ins
+        return None
 
     def draw_glow(self, img):
         """мягкое свечение цветом акцента по нижнему краю и бокам (как в референсе)"""
@@ -1218,7 +1264,47 @@ class Painter:
         d = ImageDraw.Draw(lay)
         d.rounded_rectangle((0, 0, w - 1, h - 1), radius=16, fill=(24, 24, 26, 235))
         d.text((w / 2, h / 2 + 1), text, font=f, fill=(255, 255, 255, 255), anchor="mm")
-        self.blend(img, lay, (W - w) / 2, 236)
+        dy = 0
+        if self.e.get("anim") and self.t_now < 0.5:
+            dy = -(1 - ease_out(self.t_now / 0.5)) * 120
+        self.blend(img, lay, (W - w) / 2, 236 + dy)
+
+    def sparkles(self, img, x, y, w, h, dt, seed=0, n=8, up_safe=False):
+        """лаймовые искорки-звёздочки вокруг элемента: вспыхивают и разлетаются (как в референсе)"""
+        import math, random
+        if dt < 0 or dt > 1.3:
+            return
+        from PIL import ImageDraw
+        rnd = random.Random(seed)
+        lay = self.text_layer(W, H)
+        d = ImageDraw.Draw(lay)
+        col = tuple(int(c) for c in self.acc)
+        cx, cy = x + w / 2, y + h / 2
+        for i in range(n):
+            ang = (i / n) * 2 * math.pi + rnd.uniform(-0.4, 0.4)
+            if up_safe and math.sin(ang) < -0.35:  # не лезем вверх — там подбородок
+                ang = -ang
+            delay = rnd.uniform(0, 0.25)
+            u = (dt - delay) / 0.9
+            if not (0 <= u <= 1):
+                continue
+            rx, ry = w / 2 + 30, h / 2 + 26
+            dist = 1 + 0.35 * ease_out(u)
+            px = cx + math.cos(ang) * rx * dist
+            py = cy + math.sin(ang) * ry * dist
+            r = rnd.uniform(16, 30) * min(1.0, h / 90.0) * math.sin(math.pi * u)
+            a = int(255 * min(1, 2.2 * math.sin(math.pi * u)))
+            if r < 1.5:
+                continue
+            q = r * 0.22
+            star = [(px, py - r), (px + q, py - q), (px + r, py), (px + q, py + q),
+                    (px, py + r), (px - q, py + q), (px - r, py), (px - q, py - q)]
+            if i % 3 == 2:  # крестик
+                d.line((px - r * 0.7, py - r * 0.7, px + r * 0.7, py + r * 0.7), fill=col + (a,), width=4)
+                d.line((px - r * 0.7, py + r * 0.7, px + r * 0.7, py - r * 0.7), fill=col + (a,), width=4)
+            else:
+                d.polygon(star, fill=col + (a,))
+        self.blend(img, lay, 0, 0)
 
     def text_layer(self, w, h):
         from PIL import Image
@@ -1284,7 +1370,7 @@ class Painter:
                 for wd in ln["words"]:
                     it = wd["it"]
                     k = (t - it["s"]) / 0.14
-                    if st["reveal"] == "rise":
+                    if st["reveal"] == "rise" or self.e.get("anim"):
                         al = ease(k)
                         dy = (1 - ease_out(k)) * 14
                     else:
@@ -1293,9 +1379,12 @@ class Painter:
                     if al <= 0.01:
                         continue
                     fill = (255, 255, 255)
+                    dark = getattr(self, "ui_a", 0) > 0.5
+                    if dark:
+                        fill = (22, 22, 24)
                     self.draw_text(layer, (wd["x"], ln["y"] - top + dy), it["w"], st["font"], ln["size"],
-                                   fill, al, outline=st["outline"] if st["outline"] else 0,
-                                   shadow=not st["outline"])
+                                   fill, al, outline=0 if dark else (st["outline"] if st["outline"] else 0),
+                                   shadow=not st["outline"] and not dark)
             acc = lay["acc"]
             if acc and t >= acc["it"]["s"] - 0.02:
                 self.blend(img, layer, 0, top)
@@ -1315,12 +1404,19 @@ class Painter:
         mode = st["acc_mode"]
         accent = self.acc
         txtc = (17, 17, 17) if luminance(self.e["accent"]) > 0.6 else (255, 255, 255)
-        pad_x, pad_y = 26, 14
         size = acc["size"]
+        ks = size / float(st["asize"])
+        pad_x, pad_y = int(26 * ks), int(14 * ks)
         pw = acc["w"] + 2 * pad_x
         ph = int(size * 1.08) + 2 * pad_y
         px = 540 - pw / 2
         py = acc["y"]
+        if self.e.get("anim"):
+            u = (t - acc["it"]["s"]) / 0.45
+            if 0 <= u <= 1:
+                import math
+                py -= 16 * math.sin(math.pi * u) * (1 - u)
+            self.sparkles(img, px, py, pw, ph, t - acc["it"]["s"], seed=int(acc["it"]["s"] * 100), up_safe=True)
         if mode == "color":
             layer = self.text_layer(W, acc["h"] + 40)
             sc_dy = (1 - k) * 10
@@ -1343,7 +1439,8 @@ class Painter:
                 img[y0:y0 + ph, x0:x0 + wipe] = accent
                 tc = txtc
             else:  # sticker: белая offset-плашка + яркий стикер
-                sx, sy = x0 + 12, y0 + 12
+                o = max(5, int(12 * ks))
+                sx, sy = x0 + o, y0 + o
                 img[sy:sy + ph, sx:sx + wipe] = (255, 255, 255)
                 img[y0:y0 + ph, x0:x0 + wipe] = accent
                 tc = (17, 17, 17) if luminance(self.e["accent"]) > 0.5 else (255, 255, 255)
@@ -1385,6 +1482,8 @@ class Painter:
         sz, bw, bh = behind_size(el["text"])
         x = 540 - bw / 2
         y = el["_y"] + (1 - k_in) * 30
+        if self.e.get("anim"):
+            self.sparkles(img, x, y, bw, bh, t - el["s"], seed=int(el["s"] * 100) + 7, n=7)
         np = self.np
         mode = self.st["acc_mode"]
         x0, y0 = int(x), int(y)
@@ -1467,6 +1566,15 @@ def sfx_track(edit, probe, path):
         if acc:
             events.append(("pop", acc["s"]))
     for el in edit.get("elements", []):
+        if el["kind"] == "ui":
+            events.append(("whoosh", el["s"] - 0.3)); events.append(("whoosh", el["e"] - 0.1))
+            ph = el.get("phases") or []
+            for k, st_ in ph:
+                if st_ is not None:
+                    nx = [x[1] for x in ph if x[1] is not None and x[1] > st_]
+                    d_ = (min(nx) if nx else el["e"]) - st_
+                    events.append(("tick", st_ + 0.42 * d_))
+            continue
         if el.get("_y") is None:
             continue
         events.append(("whoosh" if el["kind"] == "behind" else "soft", el["s"] - (0.18 if el["kind"] == "behind" else 0.05)))
@@ -1534,7 +1642,14 @@ def cmd_sketches(a):
         acc = next((it for it in c["items"] if it["a"] and not it.get("inline")), None)
         cand.append((min(c["end"] - 0.06, (acc["s"] + 0.3) if acc else c["items"][-1]["s"] + 0.3),
                      "акцент" if acc else "фраза %d" % (i + 1)))
-    n_el = len([e for e in edit.get("elements", []) if e.get("_y") is not None])
+    for el in edit.get("elements", []):
+        if el["kind"] == "ui":
+            ph = el.get("phases") or [["upload", el["s"]]]
+            for i, (k, s0) in enumerate(ph[:3]):
+                nx = ph[i + 1][1] if i + 1 < len(ph) else el["e"]
+                cand.insert(0, (s0 + 0.6 * (nx - s0), "вставка: " + k))
+    n_el = len([e for e in edit.get("elements", []) if e.get("_y") is not None]) + \
+        sum(min(3, len(e.get("phases") or [1])) for e in edit.get("elements", []) if e["kind"] == "ui")
     els, accs, rest = cand[:n_el], [x for x in cand[n_el:] if x[1] == "акцент"], [x for x in cand[n_el:] if x[1] != "акцент"]
     pick, used = [], []
 
@@ -1545,7 +1660,7 @@ def cmd_sketches(a):
             if all(abs(x[0] - u) > 1.0 for u in used):
                 pick.append(x); used.append(x[0]); n -= 1
 
-    take(els[:4] if len(els) > 4 else els, 4)
+    take(els[:5] if len(els) > 5 else els, 5)
     take(accs, 2)
     step = max(1, len(rest) // max(1, 8 - len(pick)))
     take(rest[::step], 8 - len(pick))
